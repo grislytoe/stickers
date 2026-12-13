@@ -37,7 +37,7 @@
   state.saveForReload=async()=>{if(state.file)await pendingFile('save',state.file);};
   async function start(){
     try{
-      await import('./app.js?v=3');
+      await import('./app.js?v=4');
       const restored=await Promise.race([pendingFile('take').catch(()=>null),new Promise(resolve=>setTimeout(()=>resolve(null),2000))]);
       if(restored&&!state.file)state.file=restored;
       if(state.file&&!state.busy&&state.delivered!==state.file){state.delivered=state.file;state.handler?.(state.file);}

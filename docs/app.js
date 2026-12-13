@@ -1,5 +1,5 @@
-import {BrowserEngine} from './browser-engine.js?v=3';
-import {loadMetadata} from './media.js?v=3';
+import {BrowserEngine} from './browser-engine.js?v=4';
+import {loadMetadata} from './media.js?v=4';
 const $ = id => document.getElementById(id);
 const engine = new BrowserEngine(update=>status(update.error || `${update.message} ${update.progress}%`,Boolean(update.error)));
 let sourceUrl, previewUrl, downloadUrl, operation=0;
@@ -7,7 +7,7 @@ const video = $('video');
 let source = null, start = 0, end = 3, circle = false, busy = false, loading = false;
 const dec = value => value.toFixed(2).replace('.', ',');
 function status(message, error = false) { $('status').hidden = !message; $('status').textContent = message; $('status').className = error ? 'error' : ''; }
-function setBusy(value) { busy = value;window.stickerBoot.busy=value; $('export').disabled = value || !source; for(const id of ['replace','drop','start','end','circle','original']) $(id).disabled = value; $('cancel').hidden=!value; }
+function setBusy(value) { busy = value;window.stickerBoot.busy=value; $('export').disabled = value || !source; for(const id of ['replace','drop','start','end','circle','original','platform','side','format']) $(id).disabled = value; $('cancel').hidden=!value; }
 function invalidate() { $('result').hidden = true; }
 function update(seek = false, preserveInputs = false) {
   if(!preserveInputs) { $('start').value = start.toFixed(2); $('end').value = end.toFixed(2); }
@@ -61,7 +61,7 @@ async function upload(file) {
     if(source.duration>600)throw new Error('Выберите видео длительностью до 10 минут.');
     $('drop').hidden=true; $('stage').hidden=false; $('timeline-panel').hidden=false; $('replace').hidden=false; $('empty-footer').hidden=true;
     $('total-time').textContent = `${Math.floor(source.duration/60)}:${String(Math.floor(source.duration%60)).padStart(2,'0')}`;
-    update(true);status(`Видео «${file.name}» открыто. Выберите отрезок и нажмите «Создать стикер».`);
+    update(true);status(`Видео «${file.name}» открыто. Выберите отрезок и задайте настройки экспорта.`);
     // Thumbnails are optional: blocked frame decoding must not lock the editor.
     thumbnails(next.preview).catch(()=>{});
   } catch(error) { if(token===operation){source=null;status(error.message,true);} }
@@ -70,7 +70,24 @@ async function upload(file) {
 window.stickerBoot.handler=upload;
 for (const name of ['dragenter','dragover']) $('drop').addEventListener(name,event => { event.preventDefault(); $('drop').classList.add('dragover'); });
 $('drop').addEventListener('dragleave',()=> $('drop').classList.remove('dragover'));
-function shape(value) { if (busy) return; circle=value; $('stage').classList.toggle('circle',circle); for(const [id, selected] of [['circle',circle],['original',!circle]]) { $(id).classList.toggle('active',selected); $(id).setAttribute('aria-pressed',String(selected)); } $('shape-note').textContent = circle ? 'Круг по центру видео. Углы станут прозрачными.' : 'Видео целиком, без обрезки по краям.'; invalidate(); }
+
+const isVK = () => $('platform').value === 'vk';
+function updateSettings() {
+  const vk = isVK(), png = vk && $('format').value === 'png', side = $('side').value;
+  $('vk-settings').hidden = !vk;
+  $('original').querySelector('strong').textContent = vk ? 'Квадрат' : 'Оригинал';
+  $('original').querySelector('small').textContent = vk ? 'По центру видео' : 'Сохранить пропорции';
+  const specs = document.querySelectorAll('.specs b');
+  specs[0].textContent = vk ? (png ? 'PNG' : 'WebP · анимация') : 'WEBM · VP9';
+  specs[1].textContent = vk ? side+' × '+side : 'до 512 × 512';
+  specs[2].textContent = vk ? '≤ 1 МБ' : '≤ 256 КБ';
+  specs[3].textContent = png ? 'Один кадр' : '≤ 3 секунды';
+  $('export').firstChild.textContent = vk ? 'Создать эмодзи ' : 'Создать стикер ';
+  shape(circle);
+}
+for (const id of ['platform','side','format']) $(id).onchange = updateSettings;
+updateSettings();
+function shape(value) { if (busy) return; circle=value; $('stage').classList.toggle('square',isVK()&&!circle); $('stage').classList.toggle('circle',circle); for(const [id, selected] of [['circle',circle],['original',!circle]]) { $(id).classList.toggle('active',selected); $(id).setAttribute('aria-pressed',String(selected)); } $('shape-note').textContent = circle ? 'Круг по центру видео. Углы станут прозрачными.' : isVK() ? 'Квадрат по центру видео. Края за его пределами обрежутся.' : 'Видео целиком, без обрезки по краям.'; invalidate(); }
 $('circle').onclick=()=>shape(true); $('original').onclick=()=>shape(false);
 function changeStart(preserve=false){ if(busy) return; const value=$('start').valueAsNumber; if(!Number.isFinite(value)) return; const length=end-start; start=Math.max(0,Math.min(source.duration-.1,value)); if(start>=end-.1) end=Math.min(source.duration,start+length); if(end-start>3) end=start+3; update(true,preserve); }
 function changeEnd(preserve=false){ if(busy) return; const value=$('end').valueAsNumber; if(!Number.isFinite(value)) return; end=Math.min(source.duration,Math.max(start+.1,value)); if(end-start>3) start=end-3; update(true,preserve); }
@@ -107,11 +124,21 @@ $('export').onclick=async()=>{
   try {
     await engine.upload(source.file);
     if(token!==operation)return;
-    const result=await engine.call('export',{start,end,circle});
+    const result=await engine.call('export',{start,end,circle,platform:$('platform').value,format:$('format').value,side:Number($('side').value)});
     if(token!==operation)return;
     if(downloadUrl)URL.revokeObjectURL(downloadUrl);
-    downloadUrl=URL.createObjectURL(new Blob([result.bytes],{type:'video/webm'}));
-    $('result-info').textContent=`${dec(result.size/1024)} КБ · ${dec(result.duration)} с · ${result.fps} кадр/с · WEBM / VP9${result.circle?' · прозрачные углы':''}`;
+    const vk = isVK(), ext = result.format || 'webm';
+    downloadUrl=URL.createObjectURL(new Blob([result.bytes],{type:vk?'image/'+ext:'video/webm'}));
+    $('download').download = vk ? 'vk-emoji-'+result.side+'.'+ext : 'telegram-sticker.webm';
+    $('download').textContent = 'Сохранить .'+ext+' ↓';
+    $('result').querySelector('h2').textContent = vk ? 'Эмодзи для VK Видео Live' : 'Стикер готов к Telegram';
+    $('vk-help').hidden = !vk;
+    $('tg-help').hidden = vk;
+    $('emoji-preview').hidden = !vk;
+    if(vk) $('emoji-preview').src = downloadUrl;
+    const timing = result.fps ? dec(result.duration)+' с · '+result.fps+' кадр/с · ' : '';
+    const format = vk ? result.side+' × '+result.side+' · '+ext.toUpperCase() : 'WEBM / VP9';
+    $('result-info').textContent=dec(result.size/1024)+' КБ · '+timing+format+(result.circle?' · прозрачные углы':'');
     $('download').href=downloadUrl;$('result').hidden=false;status('');$('result').scrollIntoView({behavior:'smooth',block:'nearest'});
   } catch(error) {if(token===operation)status(error.message,true);}
   finally{if(token===operation)setBusy(false);}

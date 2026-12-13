@@ -36,6 +36,40 @@ function filter(circle,fps) {
   const mask=circle?",format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lte(hypot(X-255.5,Y-255.5),254.5),255,0)'":',format=yuva420p';
   return `${scale},setsar=1,fps=${fps}${mask}`;
 }
+async function exportEmoji(id,{start,end,circle,side,format}) {
+  if (![112,56,28].includes(side) || !['webp','png'].includes(format)) {
+    throw new Error('Проверьте параметры эмодзи.');
+  }
+  const animated = format === 'webp';
+  const name = 'emoji.' + format;
+  const center = (side-1)/2;
+  const crop = "crop='min(iw,ih)':'min(iw,ih)',scale=" + side + ':' + side + ',setsar=1';
+  const mask = circle
+    ? `,format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='if(lte(hypot(X-${center},Y-${center}),${center}),255,0)'`
+    : '';
+  for (const [fps,quality] of [[25,85],[25,65],[15,50]]) {
+    self.postMessage({id,type:'progress',message:'Создаём эмодзи…',progress:95-quality+10});
+    const codec = animated
+      ? ['-c:v','libwebp','-quality',String(quality),'-loop','0','-f','webp']
+      : ['-frames:v','1','-c:v','png','-pix_fmt','rgba','-f','image2'];
+    try {
+      await exec(['-ss',String(start),'-i','source','-t',String(end-start),
+        '-map','0:v:0','-an','-sn','-dn','-map_metadata','-1',
+        '-vf',crop+(animated ? ',fps='+fps : '')+mask,...codec,name]);
+      const size = core.FS.stat(name).size;
+      if (!size) throw new Error('Не удалось получить кадр. Измените начало отрезка.');
+      if (size <= 1048576) {
+        const bytes = core.FS.readFile(name);
+        // FFmpeg writes an opaque white ANIM background even for masked frames.
+        if (animated && circle && String.fromCharCode(...bytes.slice(30,34)) === 'ANIM') {
+          bytes.fill(0,38,42);
+        }
+        return {bytes,size,side,format,circle,fps:animated?fps:0,duration:end-start};
+      }
+    } finally { remove(name); }
+  }
+  throw new Error('Эмодзи больше 1 МБ. Сократите отрезок.');
+}
 self.onmessage=async({data:{id,type,data}})=>{
   try {
     await load();
@@ -50,16 +84,20 @@ self.onmessage=async({data:{id,type,data}})=>{
     } else if(type==='export') {
       const {start,end,circle}=data;
       if(![start,end].every(Number.isFinite)||start<0||end-start<.099||end-start>3.001) throw new Error('Выберите отрезок от 0,1 до 3 секунд.');
-      const attempts=[[30,28],[30,36],[30,44],[30,52],[30,60],[24,63],[18,63],[12,63]];
-      for(let index=0;index<attempts.length;index++) {
-        const [fps,crf]=attempts[index];
-        self.postMessage({id,type:'progress',message:index?'Подгоняем размер файла…':'Кодируем стикер…',progress:10+index*11});
-        remove('sticker.webm');
-        await exec(['-ss',String(start),'-i','source','-t',String(Math.min(3,end-start)),'-map','0:v:0','-an','-sn','-dn','-map_metadata','-1','-vf',filter(circle,fps),'-c:v','libvpx-vp9','-pix_fmt','yuva420p','-b:v','0','-crf',String(crf),'-deadline','good','-cpu-used','4','-threads','1','-auto-alt-ref','0','sticker.webm']);
-        const size=core.FS.stat('sticker.webm').size;
-        if(size<=256000) {result={bytes:core.FS.readFile('sticker.webm'),size,fps,duration:Math.min(3,end-start),circle};remove('sticker.webm');break;}
+      if (data.platform === 'vk') {
+        result = await exportEmoji(id,data);
+      } else {
+        const attempts=[[30,28],[30,36],[30,44],[30,52],[30,60],[24,63],[18,63],[12,63]];
+        for(let index=0;index<attempts.length;index++) {
+          const [fps,crf]=attempts[index];
+          self.postMessage({id,type:'progress',message:index?'Подгоняем размер файла…':'Кодируем стикер…',progress:10+index*11});
+          remove('sticker.webm');
+          await exec(['-ss',String(start),'-i','source','-t',String(Math.min(3,end-start)),'-map','0:v:0','-an','-sn','-dn','-map_metadata','-1','-vf',filter(circle,fps),'-c:v','libvpx-vp9','-pix_fmt','yuva420p','-b:v','0','-crf',String(crf),'-deadline','good','-cpu-used','4','-threads','1','-auto-alt-ref','0','sticker.webm']);
+          const size=core.FS.stat('sticker.webm').size;
+          if(size<=256000) {result={bytes:core.FS.readFile('sticker.webm'),size,fps,duration:Math.min(3,end-start),circle};remove('sticker.webm');break;}
+        }
+        if(!result) throw new Error('Не удалось уложиться в 256 КБ. Выберите более короткий отрезок.');
       }
-      if(!result) throw new Error('Не удалось уложиться в 256 КБ. Выберите более короткий отрезок.');
     } else throw new Error('Неизвестная операция.');
     const transfer=result.bytes?[result.bytes.buffer]:[];
     self.postMessage({id,result},transfer);
